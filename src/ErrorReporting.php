@@ -93,7 +93,8 @@ class ErrorReporting
         $installation = Paths::installation($base);
         $filter = new Filter(
             array_values(array_filter((array) static::config()->get('ignore_messages'))),
-            array_values(array_filter((array) static::config()->get('ignore_exceptions')))
+            array_values(array_filter((array) static::config()->get('ignore_exceptions'))),
+            Paths::site($installation)
         );
 
         init([

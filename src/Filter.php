@@ -4,6 +4,7 @@ namespace Atwx\ErrorReporting;
 
 use Sentry\Event;
 use Sentry\EventHint;
+use Sentry\Frame;
 use SilverStripe\Control\HTTPResponse_Exception;
 use Throwable;
 
@@ -19,14 +20,18 @@ final class Filter
     /** @var string[] exception classes (and subclasses) that are never reported */
     private $ignoreExceptions;
 
+    /** @var string site name, part of the fingerprint of errors without project code in the trace */
+    private $site;
+
     /**
      * @param string[] $ignoreMessages
      * @param string[] $ignoreExceptions
      */
-    public function __construct(array $ignoreMessages = [], array $ignoreExceptions = [])
+    public function __construct(array $ignoreMessages = [], array $ignoreExceptions = [], string $site = '')
     {
         $this->ignoreMessages = array_values(array_filter($ignoreMessages));
         $this->ignoreExceptions = array_values(array_filter($ignoreExceptions));
+        $this->site = $site;
     }
 
     public function apply(Event $event, ?EventHint $hint = null): ?Event
@@ -48,17 +53,20 @@ final class Filter
                 return null;
             }
         }
-        $event->setFingerprint(self::fingerprint($event, $exception, $message));
+        $event->setFingerprint(self::fingerprint($event, $exception, $message, $this->site));
         return $event;
     }
 
     /**
      * Exception type, normalized message and the innermost frame of the
-     * project's own code (vendor code if there is none).
+     * project's own code (vendor code if there is none). Without project code in
+     * the trace (e.g. "Maximum execution time exceeded", which has no trace at
+     * all) the cause is unknown, so the site is added: otherwise unrelated errors
+     * of different sites end up in one issue.
      *
      * @return string[]
      */
-    public static function fingerprint(Event $event, ?Throwable $exception, string $message): array
+    public static function fingerprint(Event $event, ?Throwable $exception, string $message, string $site = ''): array
     {
         $type = $exception ? get_class($exception) : 'message';
         $exceptions = $event->getExceptions();
@@ -70,7 +78,11 @@ final class Filter
                 $message = $value;
             }
         }
-        return [$type, self::normalize($message), self::location($event)];
+        $fingerprint = [$type, self::normalize($message), self::location($event)];
+        if ($site !== '' && !self::inAppFrame($event)) {
+            $fingerprint[] = $site;
+        }
+        return $fingerprint;
     }
 
     /**
@@ -90,27 +102,35 @@ final class Filter
     }
 
     /**
-     * file:line of the innermost in-app frame of the last exception.
+     * file:line of the innermost in-app frame of the last exception (innermost
+     * frame if none is in-app).
      */
     public static function location(Event $event): string
     {
-        $exceptions = $event->getExceptions();
-        if (!$exceptions) {
-            return '';
-        }
-        $last = end($exceptions);
-        $stacktrace = $last->getStacktrace();
-        if (!$stacktrace) {
-            return '';
-        }
-        $frames = array_reverse($stacktrace->getFrames());
-        foreach ($frames as $frame) {
+        $frame = self::inAppFrame($event) ?? (self::frames($event)[0] ?? null);
+        return $frame ? $frame->getFile() . ':' . $frame->getLine() : '';
+    }
+
+    private static function inAppFrame(Event $event): ?Frame
+    {
+        foreach (self::frames($event) as $frame) {
             if ($frame->isInApp()) {
-                return $frame->getFile() . ':' . $frame->getLine();
+                return $frame;
             }
         }
-        $top = $frames[0] ?? null;
-        return $top ? $top->getFile() . ':' . $top->getLine() : '';
+        return null;
+    }
+
+    /**
+     * Frames of the last exception, innermost first.
+     *
+     * @return Frame[]
+     */
+    private static function frames(Event $event): array
+    {
+        $exceptions = $event->getExceptions();
+        $stacktrace = $exceptions ? end($exceptions)->getStacktrace() : null;
+        return $stacktrace ? array_reverse($stacktrace->getFrames()) : [];
     }
 
     private static function message(Event $event, ?Throwable $exception): string

@@ -70,6 +70,26 @@ class FilterTest extends TestCase
         $this->assertSame('app/src/Pages/RegistrationPage.php:88', $fa[2]);
     }
 
+    public function testErrorsWithoutProjectCodeAreSeparatePerSite(): void
+    {
+        $fingerprint = static function (string $site, array $frames): array {
+            $event = Event::createEvent();
+            $event->setMessage('Fatal Error (E_ERROR): Maximum execution time of 30 seconds exceeded');
+            if ($frames) {
+                $event->setExceptions([new ExceptionDataBag(new RuntimeException('x'), new Stacktrace($frames))]);
+            }
+            return (new Filter([], [], $site))->apply($event)->getFingerprint();
+        };
+        $vendor = [new Frame(null, 'vendor/silverstripe/assets/src/File.php', 51, null, null, [], false)];
+        $app = [new Frame(null, 'app/src/Page.php', 12, null, null, [], true)];
+
+        $this->assertSame($fingerprint('a/www', []), $fingerprint('a/www', []));
+        $this->assertNotSame($fingerprint('a/www', []), $fingerprint('b/www', []));
+        $this->assertNotSame($fingerprint('a/www', $vendor), $fingerprint('b/www', $vendor));
+        // the same project code on several installations stays one issue
+        $this->assertSame($fingerprint('a/www', $app), $fingerprint('b/www', $app));
+    }
+
     public function testNormalize(): void
     {
         $this->assertSame(
